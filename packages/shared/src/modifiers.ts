@@ -69,7 +69,12 @@ export function computeEffectiveStats(
     attackSpeed: unit.attackSpeed,
     moveSpeed: unit.moveSpeed,
     range: unit.range,
-    behaviors: unit.splashRadius ? { splash: unit.splashRadius } : {},
+    // Innate behaviors (e.g. a frost unit's natural slow-on-hit) seed the flags;
+    // modifiers stack on top through the same mechanism.
+    behaviors: {
+      ...(unit.splashRadius ? { splash: unit.splashRadius } : {}),
+      ...(unit.innate ?? {}),
+    },
   };
 
   for (const modifier of activeModifiers) {
@@ -184,4 +189,26 @@ export function getModifierDefinition(id: string): ModifierDefinition {
   const def = MODIFIERS.find((m) => m.id === id);
   if (!def) throw new Error(`Unknown modifier id: ${id}`);
   return def;
+}
+
+/**
+ * Rolls `count` distinct modifier options for a player. Modifiers the player
+ * already owns may be offered again — stacking the same buff twice is legal and
+ * very much in the spirit of chaos. Returns [] when the player is at the cap
+ * (their pick phase auto-resolves as "no offer").
+ */
+export function rollModifierOffers(
+  activeModifiers: readonly ModifierDefinition[],
+  maxActive: number,
+  count = 2,
+  rng: () => number = Math.random
+): ModifierDefinition[] {
+  if (activeModifiers.length >= maxActive) return [];
+  const pool = [...MODIFIERS];
+  const picked: ModifierDefinition[] = [];
+  while (picked.length < count && pool.length > 0) {
+    const idx = Math.floor(rng() * pool.length);
+    picked.push(pool.splice(idx, 1)[0]);
+  }
+  return picked;
 }

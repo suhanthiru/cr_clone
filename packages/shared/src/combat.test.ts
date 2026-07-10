@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createMatch } from './match-factory.js';
 import { deployUnit, stepSimulation, cycleHandAfterPlay } from './combat.js';
-import { STARTING_ELIXIR, MATCH_DURATION_MS } from './constants.js';
+import { STARTING_ELIXIR, MATCH_DURATION_MS, TOTAL_MATCH_MS, elixirRateMultiplier } from './constants.js';
+import { validateDeck } from './units.js';
 
 describe('deployUnit', () => {
   it('deducts elixir and spawns the unit at the requested position', () => {
@@ -92,6 +93,7 @@ describe('stepSimulation', () => {
       targetEntityId: null,
       shieldHp: 0,
       slowUntilMs: 0,
+      spawnCooldownMs: 0,
     });
     const towerHpBefore = enemyLeftTower.hp;
     stepSimulation(state, 50);
@@ -116,6 +118,7 @@ describe('stepSimulation', () => {
       targetEntityId: null,
       shieldHp: 0,
       slowUntilMs: 0,
+      spawnCooldownMs: 0,
     });
     stepSimulation(state, 50);
     expect(state.phase).toBe('ended');
@@ -152,5 +155,134 @@ describe('stepSimulation', () => {
     }
     expect(state.phase).toBe('ended');
     expect(state.winnerSide).toBe('bottom'); // only bottom applied pressure
+  });
+});
+
+describe('CR-style match timing', () => {
+  it('multiplies elixir rate: 1x regulation, 2x final minute, 3x overtime', () => {
+    expect(elixirRateMultiplier(0)).toBe(1);
+    expect(elixirRateMultiplier(MATCH_DURATION_MS - 60_000)).toBe(2);
+    expect(elixirRateMultiplier(MATCH_DURATION_MS + 1)).toBe(3);
+  });
+
+  it('enters overtime instead of ending when crowns are tied at regulation end', () => {
+    const state = createMatch('m1', 'ROOM');
+    state.phase = 'battle';
+    stepSimulation(state, MATCH_DURATION_MS + 50); // untouched towers -> tied 0-0
+    expect(state.phase).toBe('battle');
+    expect(state.overtime).toBe(true);
+  });
+
+  it('sudden death: first tower destroyed in overtime ends the match immediately', () => {
+    const state = createMatch('m1', 'ROOM');
+    state.phase = 'battle';
+    state.overtime = true;
+    state.simClockMs = MATCH_DURATION_MS + 10_000;
+    const topLeft = state.players.top.towers.find((t) => t.slot === 'left')!;
+    topLeft.hp = 0;
+    topLeft.alive = false;
+    stepSimulation(state, 50);
+    expect(state.phase).toBe('ended');
+    expect(state.winnerSide).toBe('bottom');
+  });
+
+  it('tiebreaks by tower damage when overtime expires, else declares a draw', () => {
+    const damaged = createMatch('m1', 'ROOM');
+    damaged.phase = 'battle';
+    damaged.overtime = true;
+    damaged.simClockMs = TOTAL_MATCH_MS - 50;
+    damaged.players.top.towers.find((t) => t.slot === 'left')!.hp -= 300; // bottom dealt more damage
+    stepSimulation(damaged, 100);
+    expect(damaged.phase).toBe('ended');
+    expect(damaged.winnerSide).toBe('bottom');
+
+    const pristine = createMatch('m2', 'ROOM');
+    pristine.phase = 'battle';
+    pristine.overtime = true;
+    pristine.simClockMs = TOTAL_MATCH_MS - 50;
+    stepSimulation(pristine, 100);
+    expect(pristine.phase).toBe('ended');
+    expect(pristine.winnerSide).toBeNull(); // genuine draw
+  });
+});
+
+describe('spells', () => {
+  function matchWithSpellInHand(spellId: string) {
+    const state = createMatch('m1', 'ROOM', {
+      bottom: [spellId, 'brawler', 'pixies', 'longbow', 'wisp', 'stormcaller', 'skirmishers', 'griffin'],
+    });
+    state.phase = 'battle';
+    state.players.bottom.elixir = 10;
+    return state;
+  }
+
+  it('can be cast on the enemy half and damages towers at a reduced factor', () => {
+    const state = matchWithSpellInHand('ember_burst'); // 320 dmg, 0.35 tower factor
+    const topLeft = state.players.top.towers.find((t) => t.slot === 'left')!;
+    const result = deployUnit(state, 'bottom', 'ember_burst', topLeft.x, topLeft.y);
+    expect(result.ok).toBe(true);
+    expect(state.units).toHaveLength(0); // spells spawn nothing
+    expect(topLeft.hp).toBeCloseTo(topLeft.maxHp - 320 * 0.35);
+  });
+
+  it('damages and slows enemy units in radius', () => {
+    const state = matchWithSpellInHand('frost_nova'); // 60 dmg + 4s slow, radius 3
+    state.simClockMs = 1000;
+    state.players.top.elixir = 10;
+    deployUnit(state, 'top', state.players.top.hand[0], 9, 20);
+    const enemy = state.units[0];
+    const before = enemy.hp;
+    const result = deployUnit(state, 'bottom', 'frost_nova', enemy.x, enemy.y);
+    expect(result.ok).toBe(true);
+    expect(enemy.hp).toBeLessThan(before);
+    expect(enemy.slowUntilMs).toBe(state.simClockMs + 4000);
+  });
+});
+
+describe('buildings', () => {
+  function matchWithCardInHand(cardId: string) {
+    const state = createMatch('m1', 'ROOM', {
+      bottom: [cardId, 'brawler', 'pixies', 'longbow', 'wisp', 'stormcaller', 'skirmishers', 'griffin'],
+    });
+    state.phase = 'battle';
+    state.players.bottom.elixir = 10;
+    return state;
+  }
+
+  it('decays to death over its lifetime without being attacked', () => {
+    const state = matchWithCardInHand('stone_bastion'); // 1400 hp, 30s lifetime, no attack
+    deployUnit(state, 'bottom', 'stone_bastion', 9, 10);
+    expect(state.units).toHaveLength(1);
+    for (let i = 0; i < 31_000 / 50 && state.units.length > 0; i++) stepSimulation(state, 50);
+    expect(state.units).toHaveLength(0);
+  });
+
+  it('stays put instead of chasing targets', () => {
+    const state = matchWithCardInHand('watch_pylon');
+    deployUnit(state, 'bottom', 'watch_pylon', 9, 10);
+    const pylon = state.units[0];
+    const { x, y } = pylon;
+    for (let i = 0; i < 40; i++) stepSimulation(state, 50);
+    expect(pylon.x).toBe(x);
+    expect(pylon.y).toBe(y);
+  });
+
+  it('spawner buildings produce units on their interval', () => {
+    const state = matchWithCardInHand('ember_brazier'); // spawns 2 ember_imps every 10s
+    deployUnit(state, 'bottom', 'ember_brazier', 9, 10);
+    expect(state.units).toHaveLength(1);
+    for (let i = 0; i < 10_050 / 50; i++) stepSimulation(state, 50);
+    const imps = state.units.filter((u) => u.unitDefId === 'ember_imps');
+    expect(imps.length).toBeGreaterThanOrEqual(2);
+    expect(imps.every((u) => u.ownerSide === 'bottom')).toBe(true);
+  });
+});
+
+describe('validateDeck', () => {
+  it('accepts a legal 8-card deck and rejects wrong sizes, dupes, and unknown ids', () => {
+    expect(validateDeck(['brawler', 'pixies', 'longbow', 'wisp', 'stormcaller', 'skirmishers', 'juggernaut', 'griffin']).ok).toBe(true);
+    expect(validateDeck(['brawler']).ok).toBe(false);
+    expect(validateDeck(['brawler', 'brawler', 'longbow', 'wisp', 'stormcaller', 'skirmishers', 'juggernaut', 'griffin']).ok).toBe(false);
+    expect(validateDeck(['not_a_card', 'pixies', 'longbow', 'wisp', 'stormcaller', 'skirmishers', 'juggernaut', 'griffin']).ok).toBe(false);
   });
 });

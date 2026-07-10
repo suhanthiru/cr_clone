@@ -1,4 +1,4 @@
-import { ARENA_WIDTH, ARENA_HEIGHT, KING_TOWER_HP, KING_TOWER_DAMAGE, KING_TOWER_RANGE, KING_TOWER_ATTACK_SPEED, SIDE_TOWER_HP, SIDE_TOWER_DAMAGE, SIDE_TOWER_RANGE, SIDE_TOWER_ATTACK_SPEED, TOWER_LAYOUT, HAND_SIZE, MAX_ELIXIR, ELIXIR_REGEN_MS, MATCH_DURATION_MS } from './constants.js';
+import { ARENA_WIDTH, ARENA_HEIGHT, KING_TOWER_HP, KING_TOWER_DAMAGE, KING_TOWER_RANGE, KING_TOWER_ATTACK_SPEED, SIDE_TOWER_HP, SIDE_TOWER_DAMAGE, SIDE_TOWER_RANGE, SIDE_TOWER_ATTACK_SPEED, TOWER_LAYOUT, HAND_SIZE, MAX_ELIXIR, ELIXIR_REGEN_MS, MATCH_DURATION_MS, TOTAL_MATCH_MS, elixirRateMultiplier } from './constants.js';
 import { getUnitDefinition, type UnitDefinition } from './units.js';
 import { computeEffectiveStats, type EffectiveUnitStats } from './modifiers.js';
 import type { MatchState, PlayerMatchState, Side, TowerState, TowerSlot, UnitInstance } from './match-types.js';
@@ -75,7 +75,7 @@ function collectTargetables(state: MatchState, side: Side): Targetable[] {
   for (const u of state.units) {
     if (u.ownerSide !== side) continue;
     const def = getUnitDefinition(u.unitDefId);
-    result.push({ kind: 'unit', entityId: u.entityId, side, x: u.x, y: u.y, flying: def.flying, isBuilding: false });
+    result.push({ kind: 'unit', entityId: u.entityId, side, x: u.x, y: u.y, flying: def.flying, isBuilding: def.building === true });
   }
   for (const t of state.players[side].towers) {
     if (!t.alive) continue;
@@ -171,18 +171,37 @@ function elixirRegenMultiplier(player: PlayerMatchState): number {
 export function stepSimulation(state: MatchState, dtMs: number): void {
   state.simClockMs += dtMs;
 
-  // Elixir regen
+  // Elixir regen: base rate x match-clock multiplier (2x last regulation minute, 3x OT) x modifier economy effects
+  const clockMult = elixirRateMultiplier(state.simClockMs);
   for (const side of ['bottom', 'top'] as const) {
     const player = state.players[side];
     if (player.elixir >= MAX_ELIXIR) continue;
-    const ratePerMs = (1 / ELIXIR_REGEN_MS) * elixirRegenMultiplier(player);
+    const ratePerMs = (1 / ELIXIR_REGEN_MS) * clockMult * elixirRegenMultiplier(player);
     player.elixir = Math.min(MAX_ELIXIR, player.elixir + ratePerMs * dtMs);
+  }
+
+  // Building upkeep: lifetime decay and spawner waves
+  for (const unit of state.units) {
+    if (unit.hp <= 0) continue;
+    const def = getUnitDefinition(unit.unitDefId);
+    if (!def.building) continue;
+    if (def.lifetimeMs) {
+      unit.hp -= (unit.maxHp / def.lifetimeMs) * dtMs; // decays to death over its lifetime
+    }
+    if (def.spawns && unit.hp > 0) {
+      unit.spawnCooldownMs -= dtMs;
+      if (unit.spawnCooldownMs <= 0) {
+        unit.spawnCooldownMs = def.spawns.intervalMs;
+        spawnUnitsAt(state, unit.ownerSide, def.spawns.unitDefId, def.spawns.count, unit.x, unit.y);
+      }
+    }
   }
 
   // Attacking units
   for (const unit of state.units) {
     if (unit.hp <= 0) continue;
     const def = getUnitDefinition(unit.unitDefId);
+    if (def.building && (def.damage <= 0 || def.range <= 0)) continue; // walls/spawners don't fight
     const enemySide = opponentOf(unit.ownerSide);
     const effective = computeEffectiveStats(def, state.players[unit.ownerSide].activeModifiers);
 
@@ -202,7 +221,7 @@ export function stepSimulation(state: MatchState, dtMs: number): void {
         performAttack(state, unit.ownerSide, unit.x, unit.y, effective, target);
         unit.attackCooldownMs = 1000 / effective.attackSpeed;
       }
-    } else {
+    } else if (!def.building) {
       const speed = isSlowed(unit, state.simClockMs) ? effective.moveSpeed * 0.5 : effective.moveSpeed;
       const step = (speed * dtMs) / 1000;
       const dx = target.x - unit.x;
@@ -253,11 +272,27 @@ export function stepSimulation(state: MatchState, dtMs: number): void {
     }
   }
 
-  // Time-limit win condition: at the match clock, decide by towers destroyed (crowns),
-  // breaking ties by total damage dealt to the enemy's towers. Equal on both => draw.
-  if (state.phase === 'battle' && state.simClockMs >= MATCH_DURATION_MS) {
-    state.phase = 'ended';
-    state.winnerSide = decideByCrowns(state);
+  // CR-style clock resolution:
+  // - Regulation ends at MATCH_DURATION_MS. Crown leader wins; a tie enters overtime.
+  // - Overtime is sudden death: the moment crown counts diverge (a tower fell), it's over.
+  // - If overtime expires still tied, tiebreak by total tower damage, else draw.
+  if (state.phase === 'battle') {
+    const bottomCrowns = towersDestroyed(state, 'top');
+    const topCrowns = towersDestroyed(state, 'bottom');
+    if (state.overtime && bottomCrowns !== topCrowns) {
+      state.phase = 'ended';
+      state.winnerSide = bottomCrowns > topCrowns ? 'bottom' : 'top';
+    } else if (!state.overtime && state.simClockMs >= MATCH_DURATION_MS) {
+      if (bottomCrowns !== topCrowns) {
+        state.phase = 'ended';
+        state.winnerSide = bottomCrowns > topCrowns ? 'bottom' : 'top';
+      } else {
+        state.overtime = true;
+      }
+    } else if (state.overtime && state.simClockMs >= TOTAL_MATCH_MS) {
+      state.phase = 'ended';
+      state.winnerSide = decideByCrowns(state);
+    }
   }
 }
 
@@ -345,10 +380,63 @@ export interface DeployError {
   error: string;
 }
 
-export function isValidDeployPosition(side: Side, x: number, y: number): boolean {
+export function isValidDeployPosition(side: Side, x: number, y: number, isSpell = false): boolean {
   if (x < 0 || x > ARENA_WIDTH || y < 0 || y > ARENA_HEIGHT) return false;
+  if (isSpell) return true; // spells can be cast anywhere, including the enemy half
   const halfLine = ARENA_HEIGHT / 2;
   return side === 'bottom' ? y <= halfLine : y >= halfLine;
+}
+
+/** Spawns `count` instances of a unit around (x, y) for `side` — used by both deploys and spawner buildings. */
+export function spawnUnitsAt(
+  state: MatchState,
+  side: Side,
+  unitDefId: string,
+  count: number,
+  x: number,
+  y: number
+): UnitInstance[] {
+  const def = getUnitDefinition(unitDefId);
+  const effective = computeEffectiveStats(def, state.players[side].activeModifiers);
+  const spawned: UnitInstance[] = [];
+  for (let i = 0; i < count; i++) {
+    const offset = count > 1 ? (i - (count - 1) / 2) * 0.7 : 0;
+    spawned.push({
+      entityId: nextEntityId(),
+      ownerSide: side,
+      unitDefId,
+      x: Math.min(ARENA_WIDTH, Math.max(0, x + offset)),
+      y,
+      hp: effective.hp,
+      maxHp: effective.hp,
+      attackCooldownMs: 0,
+      targetEntityId: null,
+      shieldHp: effective.behaviors.shield ?? 0,
+      slowUntilMs: 0,
+      spawnCooldownMs: def.spawns?.intervalMs ?? 0,
+    });
+  }
+  state.units.push(...spawned);
+  return spawned;
+}
+
+/** Resolves an instant spell at (x, y): full damage to enemy units in radius, reduced damage to towers, optional slow. */
+function castSpell(state: MatchState, side: Side, def: UnitDefinition, x: number, y: number): void {
+  const spell = def.spell!;
+  const enemySide = opponentOf(side);
+  const towerFactor = spell.towerDamageFactor ?? 0.35;
+
+  for (const unit of state.units) {
+    if (unit.ownerSide !== enemySide || unit.hp <= 0) continue;
+    if (distance(x, y, unit.x, unit.y) > spell.radius) continue;
+    applyDamage(state, { kind: 'unit', entityId: unit.entityId, side: enemySide, x: unit.x, y: unit.y, flying: false, isBuilding: false }, spell.damage);
+    if (spell.slowMs) unit.slowUntilMs = Math.max(unit.slowUntilMs, state.simClockMs + spell.slowMs);
+  }
+  for (const tower of state.players[enemySide].towers) {
+    if (!tower.alive) continue;
+    if (distance(x, y, tower.x, tower.y) > spell.radius) continue;
+    applyDamage(state, { kind: 'tower', entityId: tower.slot, side: enemySide, x: tower.x, y: tower.y, flying: false, isBuilding: true }, spell.damage * towerFactor);
+  }
 }
 
 export function deployUnit(
@@ -362,29 +450,16 @@ export function deployUnit(
   if (!player.hand.includes(unitDefId)) return { ok: false, error: 'Card not in hand.' };
   const def = getUnitDefinition(unitDefId);
   if (player.elixir < def.cost) return { ok: false, error: 'Not enough elixir.' };
-  if (!isValidDeployPosition(side, x, y)) return { ok: false, error: 'Invalid deploy position.' };
+  if (!isValidDeployPosition(side, x, y, def.spell !== undefined)) return { ok: false, error: 'Invalid deploy position.' };
 
   player.elixir -= def.cost;
   cycleHandAfterPlay(player, unitDefId);
 
-  const effective = computeEffectiveStats(def, player.activeModifiers);
-  const spawned: UnitInstance[] = [];
-  for (let i = 0; i < def.spawnCount; i++) {
-    const offset = def.spawnCount > 1 ? (i - (def.spawnCount - 1) / 2) * 0.7 : 0;
-    spawned.push({
-      entityId: nextEntityId(),
-      ownerSide: side,
-      unitDefId,
-      x: x + offset,
-      y,
-      hp: effective.hp,
-      maxHp: effective.hp,
-      attackCooldownMs: 0,
-      targetEntityId: null,
-      shieldHp: effective.behaviors.shield ?? 0,
-      slowUntilMs: 0,
-    });
+  if (def.spell) {
+    castSpell(state, side, def, x, y);
+    return { ok: true, spawned: [] };
   }
-  state.units.push(...spawned);
+
+  const spawned = spawnUnitsAt(state, side, unitDefId, def.spawnCount, x, y);
   return { ok: true, spawned };
 }

@@ -15,7 +15,22 @@ export const ELIXIR_REGEN_MS = 2800; // 1 elixir per 2.8s, matches genre feel
 export const HAND_SIZE = 4;
 export const DECK_SIZE = 8;
 
+/**
+ * CR-style match timing: 3-minute regulation with double elixir in the final
+ * minute. If crowns are tied at regulation end, up to 2 minutes of overtime at
+ * triple elixir where the first tower destroyed wins (sudden death). If overtime
+ * expires, tiebreak by total tower damage; equal damage is a genuine draw.
+ */
 export const MATCH_DURATION_MS = 3 * 60 * 1000;
+export const DOUBLE_ELIXIR_START_MS = 2 * 60 * 1000; // final minute of regulation
+export const OVERTIME_DURATION_MS = 2 * 60 * 1000;
+export const TOTAL_MATCH_MS = MATCH_DURATION_MS + OVERTIME_DURATION_MS;
+
+export function elixirRateMultiplier(simClockMs: number): number {
+  if (simClockMs >= MATCH_DURATION_MS) return 3; // overtime
+  if (simClockMs >= DOUBLE_ELIXIR_START_MS) return 2; // last minute of regulation
+  return 1;
+}
 
 export const MODIFIER_PICK_INTERVAL_MS = 45 * 1000;
 export const MODIFIER_AUTO_PICK_MS = 15 * 1000;

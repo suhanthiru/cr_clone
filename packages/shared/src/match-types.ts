@@ -27,6 +27,7 @@ export interface UnitInstance {
   targetEntityId: string | null;
   shieldHp: number;
   slowUntilMs: number; // sim-clock timestamp; while sim clock < this, moveSpeed is reduced
+  spawnCooldownMs: number; // spawner buildings only: ms until the next spawn wave
 }
 
 export type MatchPhase = 'waiting' | 'battle' | 'modifier_pick' | 'ended';
@@ -40,6 +41,7 @@ export interface PlayerMatchState {
   hand: string[]; // HAND_SIZE unit def ids drawn from deck
   activeModifiers: ModifierDefinition[];
   pendingModifierOffer: ModifierDefinition[] | null; // set during modifier_pick, private per player
+  pendingPick: ModifierDefinition | null; // committed choice, hidden from opponent until both resolve
 }
 
 export interface MatchState {
@@ -47,8 +49,9 @@ export interface MatchState {
   roomCode: string;
   phase: MatchPhase;
   simClockMs: number; // accumulated battle time, pauses during modifier_pick
+  overtime: boolean; // set when regulation ends with crowns tied; triple elixir + sudden death
   nextModifierPickAtMs: number;
-  modifierPickDeadlineMs: number | null;
+  modifierPickDeadlineMs: number | null; // wall-clock ms (Date.now-based); sim clock is frozen during picks
   winnerSide: Side | null;
   players: Record<Side, PlayerMatchState>;
   units: UnitInstance[];
@@ -59,14 +62,22 @@ export interface MatchState {
 export interface MatchSnapshot {
   phase: MatchPhase;
   simClockMs: number;
+  overtime: boolean;
   nextModifierPickAtMs: number;
   modifierPickDeadlineMs: number | null;
   winnerSide: Side | null;
   towers: TowerState[];
-  units: Pick<UnitInstance, 'entityId' | 'ownerSide' | 'unitDefId' | 'x' | 'y' | 'hp' | 'maxHp'>[];
+  units: Pick<UnitInstance, 'entityId' | 'ownerSide' | 'unitDefId' | 'x' | 'y' | 'hp' | 'maxHp' | 'shieldHp'>[];
+  /** Per-recipient private data — buildSnapshot(forSide) never includes the opponent's offer or committed pick. */
   self: {
     elixir: number;
     hand: string[];
     activeModifiers: ModifierDefinition[];
+    pendingOffer: ModifierDefinition[] | null;
+    hasCommittedPick: boolean;
+  };
+  opponent: {
+    activeModifiers: ModifierDefinition[]; // opponent's *applied* stack is public knowledge, like CR
+    hasCommittedPick: boolean; // lets the UI show "opponent has chosen…" without leaking what
   };
 }
