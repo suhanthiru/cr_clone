@@ -8,29 +8,83 @@ import {
   type TowerState,
 } from '@chaos-mode-cr/shared';
 
-export const SCALE = 20; // px per arena unit
+export const SCALE = 20; // px per arena unit at the NEAR edge
 export const CANVAS_WIDTH = ARENA_WIDTH * SCALE;
 export const CANVAS_HEIGHT = ARENA_HEIGHT * SCALE;
 
-/** Each player always sees their own side at the bottom of the screen. */
-export function toScreen(mySide: Side, x: number, y: number): { sx: number; sy: number } {
-  if (mySide === 'bottom') {
-    return { sx: x * SCALE, sy: (ARENA_HEIGHT - y) * SCALE };
-  }
-  return { sx: (ARENA_WIDTH - x) * SCALE, sy: y * SCALE };
+/**
+ * ── 2.5D projection ────────────────────────────────────────────────
+ * The arena is rendered like CR's tilted table: the far edge is narrower
+ * (FAR_WIDTH of the near edge), rows compress with distance, and sprites
+ * shrink as they recede. "View" coords put YOUR side at the bottom
+ * (vy: 0 = far edge, ARENA_HEIGHT = near edge); projection is a pure
+ * function of vy, which keeps the inverse (for deploy taps) closed-form.
+ */
+const FAR_WIDTH = 0.7; // width multiplier at the far edge
+const TOP_PAD = 30; // room above the far edge for tower boxes / hp bars
+const BOTTOM_PAD = 8;
+const DRAW_H = CANVAS_HEIGHT - TOP_PAD - BOTTOM_PAD;
+const CX = CANVAS_WIDTH / 2;
+const HALF_W = (ARENA_WIDTH / 2) * SCALE;
+const SQUASH = 0.55; // vertical squash for ground circles (radius ellipses)
+
+/** Arena → view coords (own side at the bottom of the screen). */
+function toView(mySide: Side, x: number, y: number): { vx: number; vy: number } {
+  if (mySide === 'bottom') return { vx: x, vy: ARENA_HEIGHT - y };
+  return { vx: ARENA_WIDTH - x, vy: y };
 }
 
+/** Depth parameter t: 0 at the far edge, 1 at the near edge. */
+const tOf = (vy: number) => Math.min(1, Math.max(0, vy / ARENA_HEIGHT));
+
+/** Horizontal + sprite scale at a given depth. */
+const scaleAt = (t: number) => FAR_WIDTH + (1 - FAR_WIDTH) * t;
+
+/** Screen y for a depth t: integral of row height, normalized to DRAW_H. */
+function syOf(t: number): number {
+  const num = FAR_WIDTH * t + ((1 - FAR_WIDTH) * t * t) / 2;
+  const total = (1 + FAR_WIDTH) / 2;
+  return TOP_PAD + (num / total) * DRAW_H;
+}
+
+/** Inverse of syOf: screen y → depth t (quadratic solved for t). */
+function tOfSy(sy: number): number {
+  const k = ((sy - TOP_PAD) / DRAW_H) * ((1 + FAR_WIDTH) / 2);
+  const a = (1 - FAR_WIDTH) / 2;
+  const t = a < 1e-6 ? k / FAR_WIDTH : (-FAR_WIDTH + Math.sqrt(FAR_WIDTH * FAR_WIDTH + 4 * a * k)) / (2 * a);
+  return Math.min(1, Math.max(0, t));
+}
+
+interface Projected {
+  sx: number;
+  sy: number;
+  scale: number;
+}
+
+function project(mySide: Side, x: number, y: number): Projected {
+  const { vx, vy } = toView(mySide, x, y);
+  const t = tOf(vy);
+  const s = scaleAt(t);
+  return { sx: CX + (vx - ARENA_WIDTH / 2) * SCALE * s, sy: syOf(t), scale: s };
+}
+
+/** Kept for API compatibility (effects/text positioning). */
+export function toScreen(mySide: Side, x: number, y: number): { sx: number; sy: number } {
+  const p = project(mySide, x, y);
+  return { sx: p.sx, sy: p.sy };
+}
+
+/** Inverse projection: canvas pixel → arena coords (used for deploy taps). */
 export function screenToArena(mySide: Side, sx: number, sy: number): { x: number; y: number } {
-  if (mySide === 'bottom') {
-    return { x: sx / SCALE, y: ARENA_HEIGHT - sy / SCALE };
-  }
-  return { x: ARENA_WIDTH - sx / SCALE, y: sy / SCALE };
+  const t = tOfSy(sy);
+  const s = scaleAt(t);
+  const vx = ARENA_WIDTH / 2 + (sx - CX) / (SCALE * s);
+  const vy = t * ARENA_HEIGHT;
+  if (mySide === 'bottom') return { x: vx, y: ARENA_HEIGHT - vy };
+  return { x: ARENA_WIDTH - vx, y: vy };
 }
 
 // ── Snapshot buffering & interpolation ─────────────────────────────
-// The server broadcasts at 10 Hz; we render at 60 fps by lerping unit positions
-// between the two most recent snapshots. Without this, units visibly teleport.
-
 type SnapUnit = MatchSnapshot['units'][number];
 
 let prevSnap: MatchSnapshot | null = null;
@@ -40,12 +94,12 @@ let currArrivedAt = 0;
 // ── Effects (all inferred client-side by diffing snapshots) ────────
 interface Fx {
   kind: 'spawn' | 'death' | 'blast';
-  x: number; // arena coords
+  x: number;
   y: number;
   color: string;
   startedAt: number;
   durationMs: number;
-  radius: number; // arena units (max radius for rings/bursts)
+  radius: number;
   icon?: string;
 }
 
@@ -59,8 +113,8 @@ interface FloatText {
 
 const effects: Fx[] = [];
 const floatTexts: FloatText[] = [];
-const unitFlashUntil = new Map<string, number>(); // entityId -> wall-clock ms
-const towerFlashUntil = new Map<string, number>(); // "side/slot" -> wall-clock ms
+const unitFlashUntil = new Map<string, number>();
+const towerFlashUntil = new Map<string, number>();
 const towerShakeUntil = new Map<string, number>();
 
 function pushDamageText(x: number, y: number, amount: number, isTower: boolean): void {
@@ -85,7 +139,6 @@ export function ingestSnapshot(snap: MatchSnapshot): void {
     for (const [id, u] of nextUnits) {
       const before = prevUnits.get(id);
       if (!before) {
-        // New unit: spawn pop (skip buildings' spawned troops distinction — same effect reads fine)
         const def = getUnitDefinition(u.unitDefId);
         effects.push({ kind: 'spawn', x: u.x, y: u.y, color: def.visual.color, startedAt: now, durationMs: 350, radius: 1.1 });
       } else {
@@ -147,11 +200,19 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-/** Interpolated render position for a unit (falls back to its current position). */
 function unitRenderPos(u: SnapUnit, t: number): { x: number; y: number } {
   const before = prevSnap?.units.find((p) => p.entityId === u.entityId);
   if (!before) return { x: u.x, y: u.y };
   return { x: lerp(before.x, u.x, t), y: lerp(before.y, u.y, t) };
+}
+
+// ── Color helpers for the extruded look ────────────────────────────
+function shade(hex: string, factor: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, Math.max(0, Math.round(((n >> 16) & 0xff) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(((n >> 8) & 0xff) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round((n & 0xff) * factor)));
+  return `rgb(${r},${g},${b})`;
 }
 
 // ── Drawing ─────────────────────────────────────────────────────────
@@ -177,15 +238,28 @@ function drawHpBar(
   }
 }
 
+function groundEllipse(ctx: CanvasRenderingContext2D, sx: number, sy: number, r: number, style: string, dash = false): void {
+  ctx.beginPath();
+  ctx.ellipse(sx, sy, r, r * SQUASH, 0, 0, Math.PI * 2);
+  ctx.strokeStyle = style;
+  if (dash) ctx.setLineDash([6, 4]);
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  if (dash) ctx.setLineDash([]);
+}
+
+/** Towers render as extruded blocks: shadow → front face → top face. */
 function drawTower(ctx: CanvasRenderingContext2D, mySide: Side, tower: TowerState, now: number) {
   const key = `${tower.side}/${tower.slot}`;
-  let { sx, sy } = toScreen(mySide, tower.x, tower.y);
+  const p = project(mySide, tower.x, tower.y);
+  let { sx, sy } = p;
   if (!tower.alive) {
-    ctx.fillStyle = 'rgba(90,80,70,0.5)';
-    ctx.font = '16px sans-serif';
+    ctx.globalAlpha = 0.6;
+    ctx.font = `${16 * p.scale}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('🏚️', sx, sy);
+    ctx.globalAlpha = 1;
     return;
   }
   const shakeLeft = (towerShakeUntil.get(key) ?? 0) - now;
@@ -194,46 +268,69 @@ function drawTower(ctx: CanvasRenderingContext2D, mySide: Side, tower: TowerStat
     sy += Math.cos(now * 0.11) * 1.5;
   }
   const isMine = tower.side === mySide;
-  const size = tower.slot === 'king' ? 26 : 20;
+  const w = (tower.slot === 'king' ? 30 : 24) * p.scale;
+  const h = (tower.slot === 'king' ? 26 : 20) * p.scale; // extrusion height
+  const topD = 7 * p.scale; // visual depth of the top face
   const flashing = (towerFlashUntil.get(key) ?? 0) > now;
-  ctx.fillStyle = flashing ? '#ffffff' : isMine ? '#3f7fbf' : '#c0463e';
+  const base = flashing ? '#ffffff' : isMine ? '#3f7fbf' : '#c0463e';
+
+  // Ground shadow
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + 2, w * 0.62, w * 0.62 * SQUASH, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fill();
+
+  // Front face (darker) then top face (lighter) = extruded block
+  ctx.fillStyle = flashing ? '#e8e8e8' : shade(isMine ? '#3f7fbf' : '#c0463e', 0.72);
+  ctx.fillRect(sx - w / 2, sy - h, w, h);
+  ctx.fillStyle = base;
+  ctx.fillRect(sx - w / 2 - 1.5, sy - h - topD, w + 3, topD);
   ctx.strokeStyle = tower.active ? '#ffd35c' : 'rgba(255,255,255,0.3)';
   ctx.lineWidth = 2;
-  ctx.fillRect(sx - size / 2, sy - size / 2, size, size);
-  ctx.strokeRect(sx - size / 2, sy - size / 2, size, size);
-  ctx.font = `${tower.slot === 'king' ? 14 : 11}px sans-serif`;
+  ctx.strokeRect(sx - w / 2 - 1.5, sy - h - topD, w + 3, topD + h);
+
+  ctx.font = `${(tower.slot === 'king' ? 14 : 11) * p.scale}px sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(tower.slot === 'king' ? '👑' : '🏰', sx, sy);
-  drawHpBar(ctx, sx, sy - size / 2, size + 6, tower.hp, tower.maxHp, '#4fd07a');
+  ctx.fillText(tower.slot === 'king' ? '👑' : '🏰', sx, sy - h / 2);
+  drawHpBar(ctx, sx, sy - h - topD - 4, w + 6, tower.hp, tower.maxHp, '#4fd07a');
 }
 
-function drawUnit(ctx: CanvasRenderingContext2D, mySide: Side, unit: SnapUnit, t: number, now: number) {
-  const pos = unitRenderPos(unit, t);
-  const { sx, sy } = toScreen(mySide, pos.x, pos.y);
+/** Units render as upright billboards standing on the ground plane. */
+function drawUnit(ctx: CanvasRenderingContext2D, mySide: Side, unit: SnapUnit, lerpT: number, now: number) {
+  const pos = unitRenderPos(unit, lerpT);
+  const p = project(mySide, pos.x, pos.y);
+  const { sx, sy } = p;
   const def = getUnitDefinition(unit.unitDefId);
   const isMine = unit.ownerSide === mySide;
-  const radius = def.building ? 13 : 10;
+  const r = (def.building ? 13 : 10) * p.scale;
   const flashing = (unitFlashUntil.get(unit.entityId) ?? 0) > now;
+  const bob = def.building ? 0 : Math.sin(now * 0.012 + sx * 0.7) * 1.2 * p.scale;
+  const lift = def.flying ? 14 * p.scale : 0; // flyers hover above their shadow
 
-  // Subtle bob while moving gives troops a marching feel (buildings stay planted)
-  const bob = def.building ? 0 : Math.sin(now * 0.012 + sx * 0.7) * 1.2;
+  // Ground shadow (anchors the sprite to the plane — the core 2.5D cue)
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + 1, r * 0.8, r * 0.8 * SQUASH, 0, 0, Math.PI * 2);
+  ctx.fillStyle = def.flying ? 'rgba(0,0,0,0.25)' : 'rgba(0,0,0,0.35)';
+  ctx.fill();
+
+  const cy = sy - r * 0.9 - lift + bob; // body center, standing on the ground point
 
   ctx.beginPath();
   if (def.visual.shape === 'circle') {
-    ctx.arc(sx, sy + bob, radius, 0, Math.PI * 2);
+    ctx.arc(sx, cy, r, 0, Math.PI * 2);
   } else if (def.visual.shape === 'square') {
-    ctx.rect(sx - radius, sy - radius + bob, radius * 2, radius * 2);
+    ctx.rect(sx - r, cy - r, r * 2, r * 2);
   } else if (def.visual.shape === 'triangle') {
-    ctx.moveTo(sx, sy - radius + bob);
-    ctx.lineTo(sx + radius, sy + radius + bob);
-    ctx.lineTo(sx - radius, sy + radius + bob);
+    ctx.moveTo(sx, cy - r);
+    ctx.lineTo(sx + r, cy + r);
+    ctx.lineTo(sx - r, cy + r);
     ctx.closePath();
   } else {
-    ctx.moveTo(sx, sy - radius + bob);
-    ctx.lineTo(sx + radius, sy + bob);
-    ctx.lineTo(sx, sy + radius + bob);
-    ctx.lineTo(sx - radius, sy + bob);
+    ctx.moveTo(sx, cy - r);
+    ctx.lineTo(sx + r, cy);
+    ctx.lineTo(sx, cy + r);
+    ctx.lineTo(sx - r, cy);
     ctx.closePath();
   }
   ctx.fillStyle = flashing ? '#ffffff' : def.visual.color;
@@ -242,19 +339,12 @@ function drawUnit(ctx: CanvasRenderingContext2D, mySide: Side, unit: SnapUnit, t
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  if (def.flying) {
-    ctx.beginPath();
-    ctx.ellipse(sx, sy + radius + 4, radius * 0.6, 2.5, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.fill();
-  }
-
-  ctx.font = '12px sans-serif';
+  ctx.font = `${12 * p.scale}px sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(def.visual.icon, sx, sy + bob);
+  ctx.fillText(def.visual.icon, sx, cy);
 
-  drawHpBar(ctx, sx, sy - radius - 2 + bob, radius * 2 + 4, unit.hp, unit.maxHp, '#4fd07a', unit.shieldHp);
+  drawHpBar(ctx, sx, cy - r - 4, r * 2 + 4, unit.hp, unit.maxHp, '#4fd07a', unit.shieldHp);
 }
 
 function drawEffects(ctx: CanvasRenderingContext2D, mySide: Side, now: number): void {
@@ -265,54 +355,44 @@ function drawEffects(ctx: CanvasRenderingContext2D, mySide: Side, now: number): 
       effects.splice(i, 1);
       continue;
     }
-    const { sx, sy } = toScreen(mySide, fx.x, fx.y);
+    const p = project(mySide, fx.x, fx.y);
+    const { sx, sy } = p;
+    const rPx = fx.radius * SCALE * p.scale;
     ctx.save();
     if (fx.kind === 'spawn') {
-      // Expanding ring + a quick scale-in pop
       ctx.globalAlpha = 1 - age;
-      ctx.beginPath();
-      ctx.arc(sx, sy, fx.radius * SCALE * age, 0, Math.PI * 2);
-      ctx.strokeStyle = fx.color;
-      ctx.lineWidth = 3;
-      ctx.stroke();
+      groundEllipse(ctx, sx, sy, rPx * age, fx.color);
     } else if (fx.kind === 'death') {
-      // Particles flying outward + the unit's icon puffing away
       ctx.globalAlpha = 1 - age;
       const particles = 6;
-      for (let p = 0; p < particles; p++) {
-        const angle = (p / particles) * Math.PI * 2 + fx.startedAt; // startedAt as cheap per-fx rotation seed
-        const dist = fx.radius * SCALE * age;
+      for (let q = 0; q < particles; q++) {
+        const angle = (q / particles) * Math.PI * 2 + fx.startedAt;
+        const dist = rPx * age;
         ctx.beginPath();
-        ctx.arc(sx + Math.cos(angle) * dist, sy + Math.sin(angle) * dist, 3 * (1 - age), 0, Math.PI * 2);
+        ctx.arc(sx + Math.cos(angle) * dist, sy - 6 + Math.sin(angle) * dist * SQUASH, 3 * (1 - age) * p.scale, 0, Math.PI * 2);
         ctx.fillStyle = fx.color;
         ctx.fill();
       }
       if (fx.icon) {
-        ctx.font = `${12 + age * 8}px sans-serif`;
+        ctx.font = `${(12 + age * 8) * p.scale}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(fx.icon, sx, sy - age * 14);
+        ctx.fillText(fx.icon, sx, sy - 8 - age * 16);
       }
     } else if (fx.kind === 'blast') {
-      // Spell impact: filled flash that expands and fades
+      const grow = Math.min(1, age * 1.6);
       ctx.globalAlpha = (1 - age) * 0.45;
       ctx.beginPath();
-      ctx.arc(sx, sy, fx.radius * SCALE * Math.min(1, age * 1.6), 0, Math.PI * 2);
+      ctx.ellipse(sx, sy, rPx * grow, rPx * grow * SQUASH, 0, 0, Math.PI * 2);
       ctx.fillStyle = fx.color;
       ctx.fill();
       ctx.globalAlpha = 1 - age;
-      ctx.beginPath();
-      ctx.arc(sx, sy, fx.radius * SCALE * Math.min(1, age * 1.6), 0, Math.PI * 2);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      groundEllipse(ctx, sx, sy, rPx * grow, '#ffffff');
     }
     ctx.restore();
   }
 
-  // Floating damage numbers
   ctx.save();
-  ctx.font = 'bold 12px sans-serif';
   ctx.textAlign = 'center';
   for (let i = floatTexts.length - 1; i >= 0; i--) {
     const ft = floatTexts[i];
@@ -321,23 +401,42 @@ function drawEffects(ctx: CanvasRenderingContext2D, mySide: Side, now: number): 
       floatTexts.splice(i, 1);
       continue;
     }
-    const { sx, sy } = toScreen(mySide, ft.x, ft.y);
+    const p = project(mySide, ft.x, ft.y);
+    ctx.font = `bold ${12 * p.scale}px sans-serif`;
     ctx.globalAlpha = 1 - age;
     ctx.fillStyle = ft.color;
     ctx.strokeStyle = 'rgba(0,0,0,0.7)';
     ctx.lineWidth = 3;
-    const yy = sy - 14 - age * 22;
-    ctx.strokeText(ft.text, sx, yy);
-    ctx.fillText(ft.text, sx, yy);
+    const yy = p.sy - 22 - age * 22;
+    ctx.strokeText(ft.text, p.sx, yy);
+    ctx.fillText(ft.text, p.sx, yy);
   }
   ctx.restore();
+}
+
+/** Fills a horizontal band of the ground plane (vy range) as a perspective trapezoid. */
+function groundBand(ctx: CanvasRenderingContext2D, vy1: number, vy2: number, fill: string): void {
+  const t1 = tOf(vy1);
+  const t2 = tOf(vy2);
+  const s1 = scaleAt(t1);
+  const s2 = scaleAt(t2);
+  const y1 = syOf(t1);
+  const y2 = syOf(t2);
+  ctx.beginPath();
+  ctx.moveTo(CX - HALF_W * s1, y1);
+  ctx.lineTo(CX + HALF_W * s1, y1);
+  ctx.lineTo(CX + HALF_W * s2, y2);
+  ctx.lineTo(CX - HALF_W * s2, y2);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
 }
 
 export interface DeployPreview {
   x: number;
   y: number;
   valid: boolean;
-  spellRadius?: number; // arena units; set when previewing a spell so its blast area shows
+  spellRadius?: number;
 }
 
 export function renderFrame(ctx: CanvasRenderingContext2D, mySide: Side, deployPreview: DeployPreview | null): void {
@@ -345,44 +444,61 @@ export function renderFrame(ctx: CanvasRenderingContext2D, mySide: Side, deployP
   const snapshot = currSnap;
   ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-  ctx.fillStyle = '#1c2b1f';
+  // Backdrop behind the tilted table
+  ctx.fillStyle = '#10151a';
   ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-  // River (always visually centered regardless of side, since it's symmetric)
-  ctx.fillStyle = '#25445c';
-  ctx.fillRect(0, CANVAS_HEIGHT / 2 - SCALE, CANVAS_WIDTH, SCALE * 2);
+  // Ground plane: alternating grass bands for depth, CR checker-style
+  for (let vy = 0; vy < ARENA_HEIGHT; vy += 2) {
+    groundBand(ctx, vy, vy + 2, (vy / 2) % 2 === 0 ? '#1c2b1f' : '#203225');
+  }
+  // River across the middle (view coords are symmetric, so it's always centered)
+  groundBand(ctx, ARENA_HEIGHT / 2 - 1, ARENA_HEIGHT / 2 + 1, '#25445c');
+  groundBand(ctx, ARENA_HEIGHT / 2 - 1, ARENA_HEIGHT / 2 - 0.7, 'rgba(255,255,255,0.08)');
+
+  // Table edge glow at the near side
+  groundBand(ctx, ARENA_HEIGHT - 0.4, ARENA_HEIGHT, 'rgba(0,0,0,0.35)');
 
   // Own-half highlight while a non-spell card is selected
   if (deployPreview && deployPreview.spellRadius === undefined) {
-    ctx.fillStyle = 'rgba(255,255,255,0.05)';
-    ctx.fillRect(0, CANVAS_HEIGHT / 2, CANVAS_WIDTH, CANVAS_HEIGHT / 2);
+    groundBand(ctx, ARENA_HEIGHT / 2, ARENA_HEIGHT, 'rgba(255,255,255,0.05)');
   }
 
   if (!snapshot) return;
 
-  // Interpolation factor across the snapshot interval
-  const t = Math.min(1, (now - currArrivedAt) / SNAPSHOT_INTERVAL_MS);
+  const lerpT = Math.min(1, (now - currArrivedAt) / SNAPSHOT_INTERVAL_MS);
 
-  for (const tower of snapshot.towers) drawTower(ctx, mySide, tower, now);
-  for (const unit of snapshot.units) drawUnit(ctx, mySide, unit, t, now);
+  // Painter's algorithm: everything on the ground sorts by view depth (far → near)
+  interface Drawable {
+    vy: number;
+    draw: () => void;
+  }
+  const drawables: Drawable[] = [];
+  for (const tower of snapshot.towers) {
+    drawables.push({ vy: toView(mySide, tower.x, tower.y).vy, draw: () => drawTower(ctx, mySide, tower, now) });
+  }
+  for (const unit of snapshot.units) {
+    const pos = unitRenderPos(unit, lerpT);
+    drawables.push({ vy: toView(mySide, pos.x, pos.y).vy, draw: () => drawUnit(ctx, mySide, unit, lerpT, now) });
+  }
+  drawables.sort((a, b) => a.vy - b.vy);
+  for (const d of drawables) d.draw();
+
   drawEffects(ctx, mySide, now);
 
   if (deployPreview) {
-    const { sx, sy } = toScreen(mySide, deployPreview.x, deployPreview.y);
+    const p = project(mySide, deployPreview.x, deployPreview.y);
     const color = deployPreview.valid ? 'rgba(140,255,150,0.9)' : 'rgba(255,90,90,0.9)';
-    ctx.beginPath();
-    ctx.arc(sx, sy, 12, 0, Math.PI * 2);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    groundEllipse(ctx, p.sx, p.sy, 12 * p.scale, color);
     if (deployPreview.spellRadius !== undefined) {
-      ctx.beginPath();
-      ctx.arc(sx, sy, deployPreview.spellRadius * SCALE, 0, Math.PI * 2);
-      ctx.strokeStyle = deployPreview.valid ? 'rgba(255,200,90,0.8)' : 'rgba(255,90,90,0.6)';
-      ctx.setLineDash([6, 4]);
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.setLineDash([]);
+      groundEllipse(
+        ctx,
+        p.sx,
+        p.sy,
+        deployPreview.spellRadius * SCALE * p.scale,
+        deployPreview.valid ? 'rgba(255,200,90,0.8)' : 'rgba(255,90,90,0.6)',
+        true
+      );
     }
   }
 
