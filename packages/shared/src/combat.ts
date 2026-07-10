@@ -1,4 +1,4 @@
-import { ARENA_WIDTH, ARENA_HEIGHT, KING_TOWER_HP, KING_TOWER_DAMAGE, KING_TOWER_RANGE, KING_TOWER_ATTACK_SPEED, SIDE_TOWER_HP, SIDE_TOWER_DAMAGE, SIDE_TOWER_RANGE, SIDE_TOWER_ATTACK_SPEED, TOWER_LAYOUT, HAND_SIZE, MAX_ELIXIR, ELIXIR_REGEN_MS } from './constants.js';
+import { ARENA_WIDTH, ARENA_HEIGHT, KING_TOWER_HP, KING_TOWER_DAMAGE, KING_TOWER_RANGE, KING_TOWER_ATTACK_SPEED, SIDE_TOWER_HP, SIDE_TOWER_DAMAGE, SIDE_TOWER_RANGE, SIDE_TOWER_ATTACK_SPEED, TOWER_LAYOUT, HAND_SIZE, MAX_ELIXIR, ELIXIR_REGEN_MS, MATCH_DURATION_MS } from './constants.js';
 import { getUnitDefinition, type UnitDefinition } from './units.js';
 import { computeEffectiveStats, type EffectiveUnitStats } from './modifiers.js';
 import type { MatchState, PlayerMatchState, Side, TowerState, TowerSlot, UnitInstance } from './match-types.js';
@@ -244,7 +244,7 @@ export function stepSimulation(state: MatchState, dtMs: number): void {
   // Cleanup dead units
   state.units = state.units.filter((u) => u.hp > 0);
 
-  // Win condition
+  // Sudden-death win condition: destroying a king tower ends the match immediately.
   for (const side of ['bottom', 'top'] as const) {
     const king = findTower(state, side, 'king');
     if (king && !king.alive) {
@@ -252,6 +252,31 @@ export function stepSimulation(state: MatchState, dtMs: number): void {
       state.phase = 'ended';
     }
   }
+
+  // Time-limit win condition: at the match clock, decide by towers destroyed (crowns),
+  // breaking ties by total damage dealt to the enemy's towers. Equal on both => draw.
+  if (state.phase === 'battle' && state.simClockMs >= MATCH_DURATION_MS) {
+    state.phase = 'ended';
+    state.winnerSide = decideByCrowns(state);
+  }
+}
+
+function towersDestroyed(state: MatchState, defendingSide: Side): number {
+  return state.players[defendingSide].towers.filter((t) => !t.alive).length;
+}
+
+function towerDamageDealt(state: MatchState, defendingSide: Side): number {
+  return state.players[defendingSide].towers.reduce((sum, t) => sum + (t.maxHp - t.hp), 0);
+}
+
+function decideByCrowns(state: MatchState): Side | null {
+  const bottomCrowns = towersDestroyed(state, 'top'); // towers the bottom player destroyed
+  const topCrowns = towersDestroyed(state, 'bottom');
+  if (bottomCrowns !== topCrowns) return bottomCrowns > topCrowns ? 'bottom' : 'top';
+  const bottomDamage = towerDamageDealt(state, 'top');
+  const topDamage = towerDamageDealt(state, 'bottom');
+  if (bottomDamage !== topDamage) return bottomDamage > topDamage ? 'bottom' : 'top';
+  return null; // genuine draw
 }
 
 function resolveTargetable(state: MatchState, entityId: string, side: Side): (Targetable & { hp: number }) | null {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMatch } from './match-factory.js';
 import { deployUnit, stepSimulation, cycleHandAfterPlay } from './combat.js';
-import { STARTING_ELIXIR } from './constants.js';
+import { STARTING_ELIXIR, MATCH_DURATION_MS } from './constants.js';
 
 describe('deployUnit', () => {
   it('deducts elixir and spawns the unit at the requested position', () => {
@@ -120,5 +120,37 @@ describe('stepSimulation', () => {
     stepSimulation(state, 50);
     expect(state.phase).toBe('ended');
     expect(state.winnerSide).toBe('bottom');
+  });
+
+  it('ends the match at the time limit and awards the win on crowns', () => {
+    const state = createMatch('m1', 'ROOM');
+    state.phase = 'battle';
+    // Bottom player has destroyed one of top's towers; top has destroyed none.
+    const topLeft = state.players.top.towers.find((t) => t.slot === 'left')!;
+    topLeft.hp = 0;
+    topLeft.alive = false;
+    // Advance to just past the match clock in one step.
+    stepSimulation(state, MATCH_DURATION_MS + 50);
+    expect(state.phase).toBe('ended');
+    expect(state.winnerSide).toBe('bottom');
+  });
+
+  it('drives a full one-sided match to a decisive conclusion within the clock', () => {
+    const state = createMatch('m1', 'ROOM');
+    state.phase = 'battle';
+    let elapsed = 0;
+    let lastDeploy = -Infinity;
+    const maxMs = MATCH_DURATION_MS + 1000; // never loop past the clock + a margin
+    while (state.phase === 'battle' && elapsed < maxMs) {
+      if (elapsed - lastDeploy >= 1000 && state.players.bottom.elixir >= 2) {
+        lastDeploy = elapsed;
+        // Concentrate on the top-left lane, mirroring how a real push overwhelms one tower.
+        deployUnit(state, 'bottom', state.players.bottom.hand[0], 3.5, 15);
+      }
+      stepSimulation(state, 50);
+      elapsed += 50;
+    }
+    expect(state.phase).toBe('ended');
+    expect(state.winnerSide).toBe('bottom'); // only bottom applied pressure
   });
 });

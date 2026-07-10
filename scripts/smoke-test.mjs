@@ -9,7 +9,8 @@
 import { io } from 'socket.io-client';
 
 const SERVER_URL = process.env.SERVER_URL ?? 'http://localhost:4000';
-const TIMEOUT_MS = 3 * 60 * 1000;
+// The match clock ends the game at 3 min sim-time; allow wall-clock headroom past that.
+const TIMEOUT_MS = 3 * 60 * 1000 + 30_000;
 
 function emitAsync(socket, event, payload) {
   return new Promise((resolve) => socket.emit(event, payload, resolve));
@@ -33,12 +34,14 @@ async function main() {
 
   attacker.on('match:snapshot', (snap) => {
     if (snap.phase !== 'battle') return;
-    // Deploy as fast as elixir allows, always just inside our half near the river.
+    // Concentrate every deploy on the left lane so units mass on one side tower.
+    // A tower attacks one unit at a time, so a concentrated push overwhelms it;
+    // spreading units out (bad play) lets each tower win its 1-v-1s indefinitely.
     if (snap.simClockMs - lastDeployAt >= 1000 && snap.self.elixir >= 2) {
       lastDeployAt = snap.simClockMs;
       const unitId = snap.self.hand[0];
       const y = attackerSide === 'bottom' ? 15 : 17;
-      const x = 3.5 + Math.random() * 11; // spread across the width to pressure both side towers
+      const x = 3.5 + (Math.random() - 0.5); // tight cluster on the left tower's lane
       attacker.emit('match:deploy', { unitDefId: unitId, x, y }, () => {});
     }
   });

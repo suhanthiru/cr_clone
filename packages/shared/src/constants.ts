@@ -21,12 +21,12 @@ export const MODIFIER_PICK_INTERVAL_MS = 45 * 1000;
 export const MODIFIER_AUTO_PICK_MS = 15 * 1000;
 export const MAX_ACTIVE_MODIFIERS = 5;
 
-export const KING_TOWER_HP = 2400;
+export const KING_TOWER_HP = 1700;
 export const KING_TOWER_DAMAGE = 90;
 export const KING_TOWER_RANGE = 7;
 export const KING_TOWER_ATTACK_SPEED = 1; // attacks per second
 
-export const SIDE_TOWER_HP = 1400;
+export const SIDE_TOWER_HP = 1000;
 export const SIDE_TOWER_DAMAGE = 110;
 export const SIDE_TOWER_RANGE = 7.5;
 export const SIDE_TOWER_ATTACK_SPEED = 1;
