@@ -7,15 +7,26 @@ body {
   margin: 0;
   min-height: 100vh;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   background: #14161c;
   color: #f0f0f5;
 }
 
+[hidden] {
+  display: none !important;
+}
+
+/* ── Lobby ─────────────────────────────────────────── */
 .lobby {
   text-align: center;
   padding: 2rem;
+  margin-top: 8vh;
+}
+
+.tagline {
+  color: #9aa0b0;
+  margin-top: -0.5rem;
 }
 
 .controls,
@@ -25,10 +36,6 @@ body {
   flex-direction: column;
   gap: 1rem;
   align-items: center;
-}
-
-[hidden] {
-  display: none !important;
 }
 
 .join-row {
@@ -43,12 +50,38 @@ input {
   width: 8rem;
   padding: 0.5rem;
   text-align: center;
+  background: #23262f;
+  color: inherit;
+  border: 1px solid #3a3f4c;
+  border-radius: 0.4rem;
 }
 
 button {
   font-size: 1rem;
   padding: 0.6rem 1.2rem;
   cursor: pointer;
+  background: #2a2e3a;
+  color: inherit;
+  border: 1px solid #3f4451;
+  border-radius: 0.4rem;
+}
+
+button:hover:not(:disabled) {
+  background: #343948;
+}
+
+button.primary {
+  background: #7a3fd0;
+  border-color: #9a63e8;
+}
+
+button.primary:hover:not(:disabled) {
+  background: #8b52e0;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 #room-code {
@@ -57,19 +90,226 @@ button {
   color: #ffb020;
 }
 
+.share-hint {
+  color: #9aa0b0;
+  font-size: 0.85rem;
+  margin-top: -0.6rem;
+}
+
+/* ── Battle layout ─────────────────────────────────── */
 .battle {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.75rem;
-  padding: 1rem;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  width: min(100vw, 420px);
 }
 
 .battle-header {
   display: flex;
   align-items: center;
-  gap: 1rem;
-  width: 360px;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.hud-left {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex: 1;
+  justify-content: center;
+}
+
+.timer {
+  font-weight: 700;
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.timer.overtime {
+  color: #ff6a4d;
+}
+
+.crowns {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+#match-status {
+  font-weight: 700;
+  color: #ffd35c;
+}
+
+.banner {
+  width: 100%;
+  text-align: center;
+  background: #3a2f14;
+  border: 1px solid #6b571f;
+  color: #ffd35c;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.4rem;
+  font-size: 0.9rem;
+}
+
+.arena-wrap {
+  position: relative;
+  width: 100%;
+}
+
+canvas {
+  border: 2px solid #2c3b30;
+  border-radius: 0.5rem;
+  cursor: crosshair;
+  touch-action: none;
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* ── Overlays (modifier pick, end screen) ──────────── */
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 10, 16, 0.82);
+  border-radius: 0.5rem;
+  z-index: 5;
+}
+
+.pick-panel,
+.end-panel {
+  text-align: center;
+  padding: 1rem;
+  max-width: 92%;
+}
+
+.pick-panel h2,
+.end-panel h2 {
+  margin: 0.2rem 0 0.4rem;
+}
+
+.pick-options {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: center;
+  margin-top: 0.75rem;
+}
+
+.pick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  width: 10rem;
+  padding: 0.9rem 0.6rem;
+  border-width: 2px;
+  border-radius: 0.6rem;
+  background: #1f2230;
+}
+
+.pick-card:hover {
+  transform: translateY(-2px);
+}
+
+.pick-name {
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+.pick-rarity {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  opacity: 0.8;
+}
+
+.pick-desc {
+  font-size: 0.85rem;
+  color: #c8cdd8;
+}
+
+.rarity-common {
+  border-color: #8a9199;
+}
+
+.rarity-rare {
+  border-color: #4d9be8;
+}
+
+.rarity-rare .pick-rarity {
+  color: #4d9be8;
+}
+
+.rarity-epic {
+  border-color: #b45fe8;
+}
+
+.rarity-epic .pick-rarity {
+  color: #b45fe8;
+}
+
+.end-panel.won h2 {
+  color: #ffd35c;
+}
+
+.end-panel.lost h2 {
+  color: #ff6a4d;
+}
+
+.end-actions {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: center;
+  margin-top: 0.75rem;
+}
+
+#rematch-note {
+  color: #8fd0ff;
+  min-height: 1.2em;
+  font-size: 0.9rem;
+}
+
+/* ── Modifier chips ────────────────────────────────── */
+.modifier-chips {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+}
+
+.chip-row {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.chip-label {
+  color: #9aa0b0;
+  width: 2.2rem;
+}
+
+.chip {
+  background: #26203a;
+  border: 1px solid #4a3f6b;
+  border-radius: 0.7rem;
+  padding: 0.1rem 0.5rem;
+}
+
+.chip-row.theirs .chip {
+  background: #33201d;
+  border-color: #6b4038;
+}
+
+/* ── Elixir ────────────────────────────────────────── */
+.elixir-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
 }
 
 .elixir-bar {
@@ -99,23 +339,21 @@ button {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
 }
 
-#match-status {
-  font-weight: 700;
-  color: #ffd35c;
-  min-width: 4rem;
-  text-align: right;
+.elixir-mult {
+  font-weight: 800;
+  color: #d78bff;
 }
 
-canvas {
-  border: 2px solid #2c3b30;
-  border-radius: 0.5rem;
-  cursor: crosshair;
-  touch-action: none;
+.elixir-mult.triple {
+  color: #ff6a4d;
 }
 
+/* ── Hand ──────────────────────────────────────────── */
 .hand {
   display: flex;
   gap: 0.5rem;
+  width: 100%;
+  justify-content: center;
 }
 
 .card {
@@ -123,23 +361,47 @@ canvas {
   flex-direction: column;
   align-items: center;
   gap: 0.15rem;
-  width: 4.5rem;
+  flex: 1;
+  max-width: 5.5rem;
   padding: 0.5rem 0.25rem;
   background: #23262f;
   border: 2px solid #3a3f4c;
   border-radius: 0.5rem;
-  color: inherit;
-  cursor: pointer;
+  transition: transform 0.09s ease, border-color 0.09s ease, box-shadow 0.09s ease;
+  touch-action: manipulation;
 }
 
-.card:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
+.card:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
 .card.selected {
   border-color: #ffd35c;
-  box-shadow: 0 0 8px rgba(255, 211, 92, 0.6);
+  box-shadow: 0 0 10px rgba(255, 211, 92, 0.65);
+  transform: translateY(-5px) scale(1.05);
+}
+
+/* New card cycling into the hand gets a quick deal-in pop */
+@keyframes card-enter {
+  0% {
+    transform: translateY(14px) scale(0.7);
+    opacity: 0;
+  }
+  70% {
+    transform: translateY(-3px) scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+.card-enter {
+  animation: card-enter 0.28s ease-out;
+}
+
+.card.selected.card-enter {
+  animation: none;
 }
 
 .card-icon {
@@ -155,4 +417,90 @@ canvas {
   font-size: 0.75rem;
   color: #d78bff;
   font-weight: 700;
+}
+
+/* ── Deck builder ──────────────────────────────────── */
+.deck-view {
+  width: min(100vw, 640px);
+  padding: 1rem;
+}
+
+.deck-builder h2 {
+  text-align: center;
+  margin: 0.5rem 0 0.2rem;
+}
+
+.deck-count {
+  text-align: center;
+  color: #9aa0b0;
+  margin: 0 0 0.8rem;
+}
+
+.deck-group h3 {
+  margin: 0.9rem 0 0.4rem;
+  font-size: 0.9rem;
+  color: #c8cdd8;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.collection-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: 0.5rem;
+}
+
+.collection-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.55rem 0.4rem 0.5rem;
+  background: #1f222c;
+  border: 2px solid #333845;
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.collection-card .card-stats {
+  font-size: 0.65rem;
+  color: #9aa0b0;
+}
+
+.collection-card .card-cost {
+  position: absolute;
+  top: 0.3rem;
+  left: 0.4rem;
+}
+
+.collection-card.in-deck {
+  border-color: #7a3fd0;
+  background: #271f38;
+}
+
+.deck-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 0.75rem;
+  justify-content: center;
+  padding: 0.8rem 0;
+  background: linear-gradient(transparent, #14161c 30%);
+}
+
+/* ── Small screens ─────────────────────────────────── */
+@media (max-width: 480px) {
+  .pick-options {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .pick-card {
+    width: 14rem;
+  }
+
+  .card-name {
+    font-size: 0.6rem;
+  }
 }
